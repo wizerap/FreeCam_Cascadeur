@@ -1,4 +1,3 @@
-<img width="450" height="575" alt="Snipaste_2026-12-04_16-30-01" src="https://github.com/user-attachments/assets/a0212912-eb83-4c52-8abc-00471a772f25" />
 # FreeCam by Wize
 
 A free-fly camera controller for Cascadeur, inspired by Unreal Engine's viewport navigation.
@@ -22,3 +21,4 @@ A free-fly camera controller for Cascadeur, inspired by Unreal Engine's viewport
 2. Launch Cascadeur.
 3. Go to **Window → FreeCam by Wize**.
 4. Check the **Enabled** box to activate the plugin.
+<img width="450" height="575" alt="Snipaste_2026-12-04_16-30-01" src="https://github.com/user-attachments/assets/a0212912-eb83-4c52-8abc-00471a772f25" />
