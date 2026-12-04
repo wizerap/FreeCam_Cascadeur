@@ -1,5 +1,3 @@
-# FreeCam_Cascadeur
-Free camera plugin for Cascadeur
 # Installation Guide
 
 1. Copy the `Resources` folder into your Cascadeur installation directory.
