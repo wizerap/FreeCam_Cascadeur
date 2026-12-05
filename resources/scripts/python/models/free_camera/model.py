@@ -8,6 +8,7 @@ _DEFAULT_VERTICAL_SPEED_SCALE = 0.5
 
 class FreeCameraSettingsModel(QtCore.QObject):
 	enabled_changed = QtCore.Signal()
+	activation_button_changed = QtCore.Signal()
 	turn_sensitivity_changed = QtCore.Signal()
 	speed_step_changed = QtCore.Signal()
 	vertical_speed_scale_changed = QtCore.Signal()
@@ -30,6 +31,22 @@ class FreeCameraSettingsModel(QtCore.QObject):
 		from commands import free_camera
 		free_camera.set_enabled(bool(value))
 		self.enabled_changed.emit()
+
+	@QtCore.Property(int, notify=activation_button_changed, final=True)
+	def activation_button(self):
+		from commands import free_camera
+		return free_camera.get_activation_button_index()
+
+	@activation_button.setter
+	def activation_button(self, value):
+		value = max(0, min(8, int(value)))
+		if self.activation_button == value:
+			return
+
+		from commands import free_camera
+		free_camera.set_activation_button_index(value)
+		self._sync_timer.start()
+		self.activation_button_changed.emit()
 
 	@QtCore.Property(int, notify=turn_sensitivity_changed, final=True)
 	def turn_sensitivity(self):

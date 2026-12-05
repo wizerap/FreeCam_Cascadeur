@@ -1,4 +1,6 @@
+import ctypes
 import math
+import sys
 import time
 
 import csc
@@ -8,6 +10,24 @@ from PySide6 import QtCore, QtGui, QtQuick, QtWidgets
 
 _controller = None
 _SETTINGS = QtCore.QSettings("Cascadeur", "CameraFly")
+_ACTIVATION_BUTTONS = (
+    QtCore.Qt.MouseButton.LeftButton,
+    QtCore.Qt.MouseButton.RightButton,
+    QtCore.Qt.MouseButton.MiddleButton,
+    QtCore.Qt.MouseButton.BackButton,
+    QtCore.Qt.MouseButton.ForwardButton,
+)
+_ACTIVATION_KEY_OPTIONS = (
+    (QtCore.Qt.Key.Key_Alt, 0x12, (0x12, 0xA4, 0xA5)),
+    (QtCore.Qt.Key.Key_Shift, 0xA0, (0x10, 0xA0)),
+    (QtCore.Qt.Key.Key_Control, 0xA2, (0x11, 0xA2)),
+    (QtCore.Qt.Key.Key_Space, 0x20, (0x20,)),
+)
+_DEFAULT_ACTIVATION_BUTTON = 1
+_ACTIVATION_OPTION_COUNT = len(_ACTIVATION_BUTTONS) + len(_ACTIVATION_KEY_OPTIONS)
+_activation_button_index = max(0, min(
+    _ACTIVATION_OPTION_COUNT - 1,
+    int(_SETTINGS.value("activation_button", _DEFAULT_ACTIVATION_BUTTON))))
 _DEFAULT_MOVE_SPEED = 300.0
 _VERTICAL_SPEED_SCALE_MIN = 0.1
 _VERTICAL_SPEED_SCALE_MAX = 1.0
@@ -110,19 +130,25 @@ class _CameraFlyController(QtCore.QObject):
         self._keys = set()
         self._active = False
         self._cursor_hidden = False
-        self._warp_position = None
+        self._cursor_lock_position = None
+        self._cursor_warp_pending = False
         self._viewport_item = None
+        self._extra_button_pressed = False
         self._move_speed = max(10.0, min(
             5000.0, float(_SETTINGS.value("move_speed", _DEFAULT_MOVE_SPEED))))
         self._last_mouse_position = None
         self._last_tick = time.perf_counter()
         self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(16)
+        self._timer.setInterval(2)
         self._timer.timeout.connect(self._on_timer)
         self._settings_timer = QtCore.QTimer(self)
         self._settings_timer.setSingleShot(True)
         self._settings_timer.setInterval(300)
         self._settings_timer.timeout.connect(_SETTINGS.sync)
+        self._button_poll_timer = QtCore.QTimer(self)
+        self._button_poll_timer.setInterval(10)
+        self._button_poll_timer.timeout.connect(self._poll_extra_activation_button)
+        self._sync_activation_button_polling()
         qt_app.installEventFilter(self)
 
     def _active_viewport(self):
@@ -157,22 +183,34 @@ class _CameraFlyController(QtCore.QObject):
             item = item.parentItem()
         return None
 
-    def _viewport_center(self):
-        item = self._viewport_item
-        if item is None:
-            return None
-        try:
-            center = QtCore.QPointF(item.width() / 2.0, item.height() / 2.0)
-            return item.mapToGlobal(center).toPoint()
-        except RuntimeError:
-            return None
+    def _viewport_item_under_cursor(self):
+        position = QtGui.QCursor.pos()
+        for window in QtGui.QGuiApplication.topLevelWindows():
+            if not isinstance(window, QtQuick.QQuickWindow):
+                continue
+            root_item = window.contentItem()
+            if root_item is None:
+                continue
+            pending = [root_item]
+            while pending:
+                item = pending.pop()
+                if self._is_viewport_item(item):
+                    try:
+                        local_position = item.mapFromGlobal(QtCore.QPointF(position))
+                        if item.contains(local_position):
+                            return item
+                    except RuntimeError as error:
+                        QtCore.qWarning("FreeCamera skipped an invalid viewport item: %s" % error)
+                pending.extend(item.childItems())
+        return None
 
-    def _begin_fly(self, event, viewport_item):
+    def _begin_fly(self, position, viewport_item):
         self._active = True
         self._keys.clear()
         self._viewport_item = viewport_item
-        self._warp_position = None
-        self._last_mouse_position = self._mouse_position(event)
+        self._cursor_lock_position = position
+        self._cursor_warp_pending = False
+        self._last_mouse_position = position
         self._last_tick = time.perf_counter()
         if not self._cursor_hidden:
             cursor = QtGui.QCursor(QtCore.Qt.CursorShape.BlankCursor)
@@ -181,42 +219,34 @@ class _CameraFlyController(QtCore.QObject):
         self._timer.start()
         return True
 
-    def _end_fly(self, center_cursor=False):
-        was_active = self._active
+    def _end_fly(self):
         self._active = False
         self._keys.clear()
         self._last_mouse_position = None
+        self._cursor_lock_position = None
+        self._cursor_warp_pending = False
         self._timer.stop()
-        if center_cursor:
-            center = self._viewport_center()
-            if center is not None:
-                QtGui.QCursor.setPos(center)
-                self._warp_position = center
         if self._cursor_hidden:
             QtWidgets.QApplication.restoreOverrideCursor()
             self._cursor_hidden = False
-        if not center_cursor:
-            self._warp_position = None
         self._viewport_item = None
 
     def _look(self, event):
         position = self._mouse_position(event)
-        if position == self._warp_position:
-            self._warp_position = None
-            self._last_mouse_position = position
+        lock_position = self._cursor_lock_position
+        if lock_position is None:
             return
-        if self._last_mouse_position is None:
-            self._last_mouse_position = position
+        if self._cursor_warp_pending and position == lock_position:
+            self._cursor_warp_pending = False
+            self._last_mouse_position = lock_position
             return
 
-        delta = position - self._last_mouse_position
-        center = self._viewport_center()
-        if center is not None:
-            self._warp_position = center
-            self._last_mouse_position = center
-            QtGui.QCursor.setPos(center)
-        else:
-            self._last_mouse_position = position
+        self._cursor_warp_pending = False
+        delta = position - lock_position
+        if position != lock_position:
+            QtGui.QCursor.setPos(lock_position)
+            self._cursor_warp_pending = True
+        self._last_mouse_position = lock_position
         if delta.isNull():
             return
 
@@ -336,20 +366,47 @@ class _CameraFlyController(QtCore.QObject):
             self._end_fly()
             return False
 
+        activation_button = _activation_mouse_button()
+        if event_type in (QtCore.QEvent.Type.KeyPress, QtCore.QEvent.Type.KeyRelease):
+            if _activation_key_matches(event):
+                if event.isAutoRepeat():
+                    if self._active:
+                        event.accept()
+                        return True
+                    return False
+
+                if event_type == QtCore.QEvent.Type.KeyPress:
+                    if not self._active:
+                        viewport_item = self._viewport_item_at(watched)
+                        if viewport_item is None:
+                            viewport_item = self._viewport_item_under_cursor()
+                        if viewport_item is not None:
+                            self._extra_button_pressed = True
+                            self._begin_fly(QtGui.QCursor.pos(), viewport_item)
+                    if self._active:
+                        event.accept()
+                        return True
+
+                self._extra_button_pressed = False
+                if self._active:
+                    self._end_fly()
+                    event.accept()
+                    return True
+
         if event_type == QtCore.QEvent.Type.MouseButtonPress:
-            if event.button() == QtCore.Qt.MouseButton.RightButton:
+            if activation_button is not None and event.button() == activation_button:
                 viewport_item = self._viewport_item_at(watched)
                 if viewport_item is None:
                     return False
-                if self._begin_fly(event, viewport_item):
+                if self._begin_fly(self._mouse_position(event), viewport_item):
                     event.accept()
                     return True
             return False
 
         if event_type == QtCore.QEvent.Type.MouseButtonRelease:
-            if event.button() == QtCore.Qt.MouseButton.RightButton:
+            if activation_button is not None and event.button() == activation_button:
                 if self._active:
-                    self._end_fly(center_cursor=True)
+                    self._end_fly()
                     event.accept()
                     return True
             return False
@@ -366,23 +423,19 @@ class _CameraFlyController(QtCore.QObject):
             return True
 
         if event_type == QtCore.QEvent.Type.MouseMove:
-            if event.buttons() & QtCore.Qt.MouseButton.RightButton:
-                self._look(event)
-                return True
-            return False
+            self._look(event)
+            return True
 
         if event_type == QtCore.QEvent.Type.Wheel:
-            if event.buttons() & QtCore.Qt.MouseButton.RightButton:
-                delta = event.angleDelta().y()
-                if delta:
-                    speed_factor = 1.0 + _speed_step_percent / 100.0
-                    self._move_speed = max(10.0, min(
-                        5000.0, self._move_speed * (speed_factor ** (delta / 120.0))))
-                    _SETTINGS.setValue("move_speed", self._move_speed)
-                    self._settings_timer.start()
-                event.accept()
-                return True
-            return False
+            delta = event.angleDelta().y()
+            if delta:
+                speed_factor = 1.0 + _speed_step_percent / 100.0
+                self._move_speed = max(10.0, min(
+                    5000.0, self._move_speed * (speed_factor ** (delta / 120.0))))
+                _SETTINGS.setValue("move_speed", self._move_speed)
+                self._settings_timer.start()
+            event.accept()
+            return True
 
         if event_type == QtCore.QEvent.Type.KeyPress:
             key = event.key()
@@ -404,8 +457,41 @@ class _CameraFlyController(QtCore.QObject):
 
         return False
 
+    def _sync_activation_button_polling(self):
+        if sys.platform == "win32" and _activation_button_index >= 3:
+            self._button_poll_timer.start()
+        else:
+            self._button_poll_timer.stop()
+            self._extra_button_pressed = False
+
+    def _poll_extra_activation_button(self):
+        virtual_key = _activation_poll_virtual_key()
+        if virtual_key is None:
+            self._sync_activation_button_polling()
+            return
+
+        pressed = bool(ctypes.windll.user32.GetAsyncKeyState(virtual_key) & 0x8000)
+        if pressed == self._extra_button_pressed:
+            return
+
+        self._extra_button_pressed = pressed
+        if pressed:
+            if not self._active:
+                viewport_item = self._viewport_item_under_cursor()
+                if viewport_item is not None:
+                    self._begin_fly(QtGui.QCursor.pos(), viewport_item)
+        elif self._active:
+            self._end_fly()
+
+    def _activation_button_changed(self):
+        if self._active:
+            self._end_fly()
+        self._extra_button_pressed = False
+        self._sync_activation_button_polling()
+
     def stop(self):
         self._end_fly()
+        self._button_poll_timer.stop()
         self._qt_app.removeEventFilter(self)
         if self._settings_timer.isActive():
             self._settings_timer.stop()
@@ -434,6 +520,55 @@ def set_enabled(enabled):
         _controller.stop()
         _controller = None
     return False
+
+
+def _activation_mouse_button():
+    if _activation_button_index >= len(_ACTIVATION_BUTTONS):
+        return None
+    return _ACTIVATION_BUTTONS[_activation_button_index]
+
+
+def _activation_key_option():
+    key_index = _activation_button_index - len(_ACTIVATION_BUTTONS)
+    if 0 <= key_index < len(_ACTIVATION_KEY_OPTIONS):
+        return _ACTIVATION_KEY_OPTIONS[key_index]
+    return None
+
+
+def _activation_poll_virtual_key():
+    if 3 <= _activation_button_index < len(_ACTIVATION_BUTTONS):
+        return 0x05 + (_activation_button_index - 3)
+    key_option = _activation_key_option()
+    return key_option[1] if key_option is not None else None
+
+
+def _activation_key_matches(event):
+    key_option = _activation_key_option()
+    if key_option is None:
+        return False
+    key, virtual_key, accepted_virtual_keys = key_option
+    if event.key() != key:
+        return False
+    native_virtual_key = event.nativeVirtualKey()
+    if native_virtual_key and native_virtual_key not in accepted_virtual_keys:
+        return False
+    if sys.platform == "win32" and key in (
+            QtCore.Qt.Key.Key_Shift, QtCore.Qt.Key.Key_Control):
+        if native_virtual_key in (0x10, 0x11):
+            return bool(ctypes.windll.user32.GetAsyncKeyState(virtual_key) & 0x8000)
+    return True
+
+
+def get_activation_button_index():
+    return _activation_button_index
+
+
+def set_activation_button_index(value):
+    global _activation_button_index
+    _activation_button_index = max(0, min(_ACTIVATION_OPTION_COUNT - 1, int(value)))
+    _SETTINGS.setValue("activation_button", _activation_button_index)
+    if _controller is not None:
+        _controller._activation_button_changed()
 
 
 def get_turn_sensitivity_display():

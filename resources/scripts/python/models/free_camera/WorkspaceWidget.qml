@@ -4,7 +4,7 @@ import Workspaces 1.0
 
 WorkspaceWidget {
 	DockItem.minimumWidth: 300
-	DockItem.minimumHeight: 430
+	DockItem.minimumHeight: 333
 	DockItem.windowImplicitWidth: 360
-	DockItem.windowImplicitHeight: 450
+	DockItem.windowImplicitHeight: 544
 }
