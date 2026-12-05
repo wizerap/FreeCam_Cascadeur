@@ -13,7 +13,6 @@ A free-fly camera controller for Cascadeur, inspired by Unreal Engine's viewport
 
 - All other key bindings are temporarily disabled while free-fly mode is active.
 - The mouse cursor is hidden during flight.
-- When free-fly mode ends, the cursor is restored to the center of the viewport.
 
 ## Installation
 
@@ -21,4 +20,4 @@ A free-fly camera controller for Cascadeur, inspired by Unreal Engine's viewport
 2. Launch Cascadeur.
 3. Go to **Window → FreeCam by Wize**.
 4. Check the **Enabled** box to activate the plugin.
-<img width="450" height="575" alt="Snipaste_2026-12-04_16-30-01" src="https://github.com/user-attachments/assets/a0212912-eb83-4c52-8abc-00471a772f25" />
+<img width="489" height="647" alt="Snipaste_2026-12-05_17-20-15" src="https://github.com/user-attachments/assets/91b8509a-06d7-42af-8d7a-c5504190c11d" />
